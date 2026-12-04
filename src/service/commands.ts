@@ -11,6 +11,7 @@ import { effectiveForm, publishForm } from "../forms/schema.js";
 import { decide, discardPending } from "../review/decisions.js";
 import { incidentClosureEvidence } from "../operations/monitor.js";
 import { closeDistrict, ensureWritable, publish } from "../release/publication.js";
+import { decideMerge, openMerge } from "../field/merges.js";
 import type { ActionResult, Book, Change } from "../store/book.js";
 import type { BookStore } from "../store/book.js";
 
@@ -73,7 +74,7 @@ const commands: Record<string,Handler> = {
     const campaign=scoped(c);
     const shift=shiftAt(c.state.roster,c.data.shift,campaign);
     ensureWritable(c.state.publications,campaign,shift.district);
-    const task=assign(c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at));
+    const task=assign(c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at),c.state.merges);
     return action(campaign.id,task.district,task.target,task);
   },
   "assignment.batch"(c) {
@@ -109,7 +110,8 @@ const commands: Record<string,Handler> = {
     const campaign=scoped(c);
     const packet=present(c.state.roster.packets[code(c.data.packet)],"登记包");
     ensureWritable(c.state.publications,campaign,packet.district);
-    const received=ingest(c.state.records,c.state.roster,c.state.forms,campaign,c.data,c.actor,mark(c.actor,c.at));
+    const received=ingest(c.state.records,c.state.roster,c.state.forms,campaign,c.state.merges,
+      c.data,c.actor,mark(c.actor,c.at));
     const items=received.returns.map(id=> {
       const row=present(c.state.records.entries[id],"回执");
       return {id,hash:row.hash,target:row.target};
@@ -129,12 +131,14 @@ const commands: Record<string,Handler> = {
     const campaign=scoped(c);
     const row=returnAt(c.state.records,campaign,c.data.submission);
     ensureWritable(c.state.publications,campaign,row.district);
-    const decision=decide(c.state.review,c.state.records,c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at));
+    const decision=decide(c.state.review,c.state.records,c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at),
+      c.state.merges);
     return action(campaign.id,row.district,row.target,decision);
   },
   "incident.open"(c) {
     const campaign=scoped(c);
-    const issue=openIncident(c.state.incidents,c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at));
+    const issue=openIncident(c.state.incidents,c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at),
+      c.state.merges);
     ensureWritable(c.state.publications,campaign,issue.district);
     return action(campaign.id,issue.district,issue.id,issue);
   },
@@ -156,19 +160,35 @@ const commands: Record<string,Handler> = {
     ensureWritable(c.state.publications,campaign,issue.district);
     return action(campaign.id,issue.district,issue.id,issue);
   },
+  "merge.open"(c) {
+    const campaign=scoped(c);
+    const merge=openMerge(c.state.merges,campaign,c.data,c.actor,mark(c.actor,c.at));
+    ensureWritable(c.state.publications,campaign,merge.district);
+    return action(campaign.id,merge.district,merge.id,merge);
+  },
+  "merge.decide"(c) {
+    const campaign=scoped(c);
+    const caseId=code(c.data.merge ?? c.data.case ?? c.data.caseId, "并案编号");
+    const district=present(c.state.merges.items[caseId], "并案").district;
+    ensureWritable(c.state.publications,campaign,district);
+    const merge=decideMerge(c.state.merges,c.state.records,c.state.review,c.state.roster,c.state.forms,campaign,
+      c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,merge.district,merge.id,merge);
+  },
   "district.close"(c) {
     const campaign=scoped(c);
     permission(c.actor,"coordinator");
     const district=code(c.data.district);
     inDistrict(c.actor,district);
     need(!openForDistrict(c.state.incidents,campaign.id,district).length,"OPEN_INCIDENT","区域仍有待处理现场异常");
-    const closure=closeDistrict(c.state.publications,campaign,c.state.records,c.state.review,c.data,c.actor,mark(c.actor,c.at),
-      incidentClosureEvidence(c.state,campaign,district));
-    return action(campaign.id,closure.district,closure.id,{id:closure.id,hash:closure.hash,totals:closure.totals});
+    const closure=closeDistrict(c.state.publications,campaign,c.state.records,c.state.review,c.state.merges,
+      c.data,c.actor,mark(c.actor,c.at),incidentClosureEvidence(c.state,campaign,district));
+    return action(campaign.id,closure.district,closure.id,{id:closure.id,hash:closure.hash,totals:closure.totals,
+      merges:closure.merges});
   },
   "release.publish"(c) {
     const campaign=scoped(c);
-    const result=publish(c.state.publications,campaign,c.data,c.actor,mark(c.actor,c.at));
+    const result=publish(c.state.publications,campaign,c.state.records,c.state.merges,c.data,c.actor,mark(c.actor,c.at));
     return action(campaign.id,"",result.id,result);
   },
 };

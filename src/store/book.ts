@@ -10,9 +10,11 @@ import type { Publications } from "../release/publication.js";
 
 import type { Incidents } from "../field/incidents.js";
 import type { Intakes } from "../frame/import_receipts.js";
+import type { Merges } from "../field/merges.js";
 
 export interface Book {
   incidents: Incidents;
+  merges: Merges;
   intakes: Intakes;
   directory: Directory;
   roster: Roster;
@@ -22,7 +24,7 @@ export interface Book {
   publications: Publications;
 }
 const empty = (): Book => ({
-  incidents:{items:{}},intakes:{},
+  incidents:{items:{}},merges:{items:{}},intakes:{},
   directory:{campaigns:{}},roster:{shifts:{},assignments:{},packets:{},batches:{}},
   forms:{versions:{}},records:{entries:{},deliveries:{}},
   review:{decisions:{}},publications:{closures:{},releases:{}},
@@ -98,10 +100,12 @@ export class BookStore {
   read(): {sequence:number; now:number; state:Book} {
     const row=this.#db.prepare("SELECT sequence,when_ms,payload FROM census_head WHERE id=1").get();
     need(row,"STORE","找不到登记台账",500);
+    const state=JSON.parse(String(row.payload)) as Book;
+    state.merges ??= {items:{}};
     return {
       sequence:Number(row.sequence),
       now:Math.max(Number(row.when_ms),time(this.#clock(),"服务时间")),
-      state:JSON.parse(String(row.payload)) as Book,
+      state,
     };
   }
 

@@ -3,6 +3,8 @@ import { digest } from "../core/values.js";
 import { targetReturns } from "../field/returns.js";
 import type { Campaign } from "../frame/directory.js";
 import type { Book } from "../store/book.js";
+import { approvedMerges, isAbsorbed } from "../field/merges.js";
+import type { Merge } from "../field/merges.js";
 
 export interface Finding {
   campaign:string;
@@ -12,6 +14,23 @@ export interface Finding {
 function verifyFrame(campaign:Campaign):boolean {
   return !campaign.sealed || campaign.sealed.digest===digest({
     id:campaign.id,districts:campaign.districts,targets:campaign.targets});
+}
+function verifyMerge(merge:Merge):boolean {
+  const decision=merge.decision;
+  const proposal=digest({id:merge.id,campaign:merge.campaign,district:merge.district,
+    members:merge.members,evidence:merge.evidence,note:merge.note,proposed:merge.proposed});
+  if (merge.hash!==proposal) {
+    return false;
+  }
+  if (!decision) {
+    return merge.status==="pending" && merge.retained===undefined && merge.absorbed===undefined;
+  }
+  const {hash:decisionHash,...body}=decision;
+  if (decisionHash!==digest(body) || decision.merge!==merge.id || decision.result!==(
+    merge.status==="approved" ? "accept" : merge.status==="rejected" ? "send-back" : "")) {
+    return false;
+  }
+  return merge.status==="approved" ? merge.retained===decision.retained : true;
 }
 export function verifyBook(state:Book):Finding[] {
   const output:Finding[]=[];
@@ -26,6 +45,36 @@ export function verifyBook(state:Book):Finding[] {
       output.push({campaign,subject,code});
     }
   }
+  const merges=Object.values(state.merges.items);
+  for (const merge of merges) {
+    flag(verifyMerge(merge),merge.campaign,merge.id,"MERGE_HASH");
+    const campaign=state.directory.campaigns[merge.campaign];
+    if (!campaign) {
+      flag(false,merge.campaign,merge.id,"MERGE_SCOPE");
+      continue;
+    }
+    flag(merge.members.every(id=>campaign.targets[id]?.district===merge.district &&
+      campaign.districts[merge.district]!==undefined),merge.campaign,merge.id,"MERGE_DISTRICT");
+    if (merge.status==="approved") {
+      const absorbed=new Set(merge.absorbed ?? []);
+      flag(merge.members.length===(merge.absorbed?.length ?? 0)+1 && merge.members.includes(merge.retained ?? ""),
+        merge.campaign,merge.id,"MERGE_SCOPE");
+      flag(merge.members.every(id=>merge.retained===id || absorbed.has(id)),
+        merge.campaign,merge.id,"MERGE_SCOPE");
+      flag(!Object.values(state.merges.items).some(other=>other.id!==merge.id && other.status==="approved" &&
+        other.members.some(id=>merge.members.includes(id))),merge.campaign,merge.id,"MERGE_CONFLICT");
+      for (const id of merge.absorbed ?? []) {
+        flag(isAbsorbed(state.merges,merge.campaign,id),merge.campaign,merge.id,"MERGE_ABSORBED");
+      }
+      for (const task of (merge.released ?? [])) {
+        flag(state.roster.assignments[task]?.released?.merge===merge.id,merge.campaign,merge.id,"MERGE_RELEASE");
+      }
+      if (merge.carried) {
+        flag(state.roster.assignments[merge.carried]?.target===merge.retained &&
+          state.roster.assignments[merge.carried]?.carried?.merge===merge.id,merge.campaign,merge.id,"MERGE_CARRY");
+      }
+    }
+  }
   for (const campaign of Object.values(state.directory.campaigns)) {
     const id=campaign.id;
     flag(verifyFrame(campaign),id,id,"FRAME_HASH");
@@ -33,10 +82,15 @@ export function verifyBook(state:Book):Finding[] {
       output.push({campaign:id,subject:issue.id,code:issue.problem});
     }
     for (const target of Object.values(campaign.targets)) {
-      const assigned=assignments.filter(x=>x.campaign===id && x.target===target.id && !x.withdrawn);
+      const absorbed=isAbsorbed(state.merges,id,target.id);
+      const assigned=assignments.filter(x=>x.campaign===id && x.target===target.id &&
+        !x.withdrawn && !x.released);
       const results=targetReturns(state.records,id,target.id);
       const current=results.filter(x=>x.status==="accepted" || x.status==="pending");
-      flag(assigned.length<=1,id,target.id,"ASSIGNMENT_OVERLAP");
+      // An absorbed number keeps its own return for provenance but must have no
+      // open visit task and stays out of the counted coverage.
+      flag((absorbed ? assigned.filter(x=>!x.completed).length===0 : assigned.length<=1),
+        id,target.id,"ASSIGNMENT_OVERLAP");
       flag(current.length<=1,id,target.id,"RETURN_OVERLAP");
       flag(campaign.districts[target.district],id,target.id,"TARGET_DISTRICT");
       if (assigned[0]?.completed) {
@@ -86,6 +140,17 @@ export function verifyBook(state:Book):Finding[] {
   for (const closure of closures) {
     const {hash,...terms}=closure;
     flag(hash===digest(terms),closure.campaign,closure.id,"CLOSURE_HASH");
+    flag((closure.merges ?? []).every(record=>{
+      const merge=state.merges.items[record.id];
+      return merge?.status==="approved" && merge.retained===record.retained &&
+        merge.decision?.id===record.decision;
+    }),closure.campaign,closure.id,"CLOSURE_MERGE");
+    flag(closure.coverage.every(row=>{
+      const merge=approvedMerges(state.merges,closure.campaign,closure.district)
+        .find(item=>item.retained===row.target);
+      return merge===undefined || merge.decision?.submission===undefined ||
+        merge.decision.submission===row.submission;
+    }),closure.campaign,closure.id,"CLOSURE_MERGE");
     flag(state.directory.campaigns[closure.campaign]?.sealed?.digest===closure.frame,
       closure.campaign,closure.id,"CLOSURE_FRAME");
     for (const item of closure.coverage) {

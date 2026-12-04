@@ -7,9 +7,10 @@ import type { FieldReturn } from "../field/returns.js";
 import { decisionFor } from "../review/decisions.js";
 import { closureFor } from "../release/publication.js";
 import { incidentFingerprint } from "../field/incidents.js";
+import { isAbsorbed, mergeForTarget } from "../field/merges.js";
 import type { Book,BookStore } from "../store/book.js";
 
-type QueueState="unassigned"|"scheduled"|"in-shift"|"expired"|"pending"|"revisit"|"covered";
+type QueueState="unassigned"|"scheduled"|"in-shift"|"expired"|"pending"|"revisit"|"covered"|"merged";
 interface Item {
   id:string;
   kind:Target["kind"];
@@ -18,9 +19,13 @@ interface Item {
   shift?:string;
   deadline?:number;
   issue?:string;
+  merge?:string;
+  into?:string;
 }
 function inForce(task:Assignment,asOf:number):boolean {
-  return task.assigned.when<=asOf && (!task.withdrawn || task.withdrawn.mark.when>asOf);
+  return task.assigned.when<=asOf &&
+    (!task.withdrawn || task.withdrawn.mark.when>asOf) &&
+    (!task.released || task.released.mark.when>asOf);
 }
 function statusAt(snapshot:Book,row:FieldReturn,at:number) {
   const decision=decisionFor(snapshot.review,row);
@@ -42,10 +47,14 @@ function indexBy<T>(rows:T[],key:(row:T)=>string):Map<string,T[]> {
   return result;
 }
 function stateFor(
-  snapshot:Book,target:Target,assignment:Assignment|undefined,shift:Shift|undefined,
+  snapshot:Book,campaign:string,target:Target,assignment:Assignment|undefined,shift:Shift|undefined,
   returns:FieldReturn[],at:number,
 ):Item {
   const base={id:target.id,kind:target.kind,sector:target.sector};
+  if(isAbsorbed(snapshot.merges,campaign,target.id)) {
+    const merge=mergeForTarget(snapshot.merges,campaign,target.id);
+    return {...base,state:"merged",shift:assignment?.shift,merge:merge?.id,into:merge?.retained};
+  }
   const current=returns.filter(row=>row.received.when<=at).sort((a,b)=>
     b.received.when-a.received.when || b.id.localeCompare(a.id));
   const settled=current.find(row=>statusAt(snapshot,row,at)==="covered");
@@ -69,7 +78,7 @@ function stateFor(
   return {...base,state,shift:shift.id,deadline:shift.end};
 }
 const queueOrder:Record<QueueState,number>={
-  expired:0,revisit:1,unassigned:2,pending:3,"in-shift":4,scheduled:5,covered:6,
+  expired:0,revisit:1,unassigned:2,pending:3,"in-shift":4,scheduled:5,"merged":6,covered:7,
 };
 export function monitoring(store:BookStore,campaignId:string,districtInput:string,actor:Actor) {
   permission(actor,"coordinator","reviewer");
@@ -86,16 +95,21 @@ export function monitoring(store:BookStore,campaignId:string,districtInput:strin
   const byAssignment=new Map(assignments.map(item=>[item.target,item]));
   const items=targets.map(target=>{
     const assignment=byAssignment.get(target.id);
-    return stateFor(state,target,assignment,assignment ? state.roster.shifts[assignment.shift] : undefined,
+    return stateFor(state,campaign.id,target,assignment,
+      assignment ? state.roster.shifts[assignment.shift] : undefined,
       byTarget.get(target.id)??[],now);
   }).sort((a,b)=>queueOrder[a.state]-queueOrder[b.state] ||
     (a.deadline??Number.MAX_SAFE_INTEGER)-(b.deadline??Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
   const grouped=indexBy(items,row=>row.state);
   const counts=Object.fromEntries(Object.keys(queueOrder).map(key=>[key,grouped.get(key)?.length??0]));
+  const pendingMerges=Object.values(state.merges.items).filter(item=>
+    item.campaign===campaign.id && item.district===district && item.status==="pending")
+    .map(item=>({id:item.id,members:item.members}));
   const pending=Object.values(state.incidents.items).filter(issue=>
     issue.campaign===campaign.id && issue.district===district && issue.status!=="resolved")
     .map(issue=>({id:issue.id,target:issue.target,kind:issue.kind,hash:incidentFingerprint(issue)}));
-  return {sequence,now,counts,items,pending,district,sealed:closureFor(state.publications,campaign.id,district)?.hash};
+  return {sequence,now,counts,items,pending,pendingMerges,district,
+    sealed:closureFor(state.publications,campaign.id,district)?.hash};
 }
 
 export function attendance(store:BookStore,campaignId:string,district:string,actor:Actor,fromValue:number,toValue:number) {

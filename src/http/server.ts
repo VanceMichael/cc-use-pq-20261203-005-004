@@ -11,7 +11,7 @@ import { intakeList } from "../frame/import_receipts.js";
 import { getCampaign } from "../frame/directory.js";
 import { attendance, monitoring } from "../operations/monitor.js";
 import { runCommand } from "../service/commands.js";
-import { districtStatus, eventView, formView, releaseView, returnDetail, reviewQueue, targetHistory, taskQueue } from "../service/queries.js";
+import { districtStatus, eventView, formView, mergeDetail, mergeView, releaseView, returnDetail, reviewQueue, targetHistory, targetMerge, taskQueue } from "../service/queries.js";
 
 const roleNames=["coordinator","enumerator","reviewer","publisher"] as const;
 const maximumBody=512*1024;
@@ -106,6 +106,18 @@ async function handle(request:IncomingMessage,response:ServerResponse,store:Book
   }
   if (kind==="target" && id && !tail) {
     respond(response,200,targetHistory(store,actor,campaign,id));
+    return;
+  }
+  if (kind==="target-merge" && id && !tail) {
+    respond(response,200,targetMerge(store,actor,campaign,id));
+    return;
+  }
+  if (kind==="merges" && id && !tail) {
+    respond(response,200,mergeView(store,actor,campaign,code(id)));
+    return;
+  }
+  if (kind==="merge" && id && !tail) {
+    respond(response,200,mergeDetail(store,actor,campaign,id));
     return;
   }
   if (kind==="return" && id && !tail) {

@@ -5,6 +5,8 @@ import { assignmentAt } from "../field/roster.js";
 import type { Roster } from "../field/roster.js";
 import { returnAt } from "../field/returns.js";
 import type { FieldReturn, Returns } from "../field/returns.js";
+import { isAbsorbed } from "../field/merges.js";
+import type { Merges } from "../field/merges.js";
 
 export interface Finding {
   reason: string;
@@ -27,7 +29,7 @@ export interface Review {
 }
 export function decide(
   reviews: Review, records: Returns, roster: Roster, campaign: Campaign,
-  raw: unknown, actor: Actor, stamp: Mark,
+  raw: unknown, actor: Actor, stamp: Mark, merges?: Merges,
 ): Decision {
   permission(actor,"reviewer");
   const data = object(raw,"审核决定");
@@ -41,6 +43,10 @@ export function decide(
   const assignment = assignmentAt(roster,campaign,entry.assignment);
   need(!assignment.withdrawn && !assignment.completed,"ASSIGN_CLOSED","回执对应派工已撤回或结束");
   const result = enumeration(data.result,["accept","send-back"] as const,"决定");
+  if (merges && result === "accept") {
+    need(!isAbsorbed(merges,campaign.id,entry.target),"MERGE_ABSORBED",
+      "该号码已并入其他对象，不能另行核准");
+  }
   const reason = string(data.reason,"审核说明");
   const chosen = data.evidence === undefined ? [] : [sha(data.evidence,"审核凭证")];
   if (entry.outcome === "outside-scope" && result === "accept") {

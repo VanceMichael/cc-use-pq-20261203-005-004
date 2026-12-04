@@ -2,6 +2,8 @@ import { code, digest, inDistrict, list, need, number, object, permission, prese
 import type { Actor, Mark } from "../core/values.js";
 import { frameReady, targetAt } from "../frame/directory.js";
 import type { Campaign } from "../frame/directory.js";
+import { isAbsorbed } from "./merges.js";
+import type { Merges } from "./merges.js";
 
 export interface Shift {
   id: string;
@@ -22,6 +24,10 @@ export interface Assignment {
   shift: string;
   assigned: Mark;
   withdrawn?: { reason: string; mark: Mark };
+  /** Set when an approved merge retires a duplicate visit task. */
+  released?: { reason: string; mark: Mark; merge: string };
+  /** Set on the replacement task a merge carries over for the retained number. */
+  carried?: { from: string; merge: string };
   completed?: Mark;
 }
 export interface Packet {
@@ -70,14 +76,20 @@ export function shiftAt(roster: Roster, id: unknown, campaign: Campaign): Shift 
   return shift;
 }
 
+export function activeAssignment(item: Assignment): boolean {
+  return !item.withdrawn && !item.released;
+}
+/** A task still assigned to this number; completed work stays visible for history. */
 export function liveAssignment(roster: Roster, campaign: string, target: string): Assignment | undefined {
   return Object.values(roster.assignments).find(item =>
-    item.campaign === campaign && item.target === target && !item.withdrawn);
+    item.campaign === campaign && item.target === target && activeAssignment(item));
 }
 export function shiftLoad(roster: Roster, shift: string): Assignment[] {
-  return Object.values(roster.assignments).filter(item => item.shift === shift && !item.withdrawn);
+  return Object.values(roster.assignments).filter(item => item.shift === shift && activeAssignment(item));
 }
-export function assign(roster: Roster, campaign: Campaign, raw: unknown, actor: Actor, mark: Mark): Assignment {
+export function assign(
+  roster: Roster, campaign: Campaign, raw: unknown, actor: Actor, mark: Mark, merges?: Merges,
+): Assignment {
   permission(actor, "coordinator");
   frameReady(campaign);
   const input = object(raw, "派工");
@@ -85,6 +97,10 @@ export function assign(roster: Roster, campaign: Campaign, raw: unknown, actor: 
   need(!roster.assignments[id], "ASSIGN_EXISTS", "派工编号已经使用");
   const target = targetAt(campaign, input.target);
   inDistrict(actor, target.district);
+  if (merges) {
+    need(!isAbsorbed(merges, campaign.id, target.id), "MERGE_ABSORBED",
+      "该号码已并入其他对象，不再单独派工");
+  }
   const shift = shiftAt(roster, input.shift, campaign);
   need(shift.district === target.district && mark.when < shift.end, "ASSIGN_WINDOW", "班次不覆盖对象的区域或登记时间");
   need(!liveAssignment(roster, campaign.id, target.id), "ALREADY_ASSIGNED", "该对象已有有效派工");
@@ -105,7 +121,7 @@ export function withdraw(roster: Roster, campaign: Campaign, input: Record<strin
   permission(actor, "coordinator");
   const task = assignmentAt(roster, campaign, input.assignment);
   inDistrict(actor, task.district);
-  need(!task.withdrawn && !task.completed, "ASSIGN_CLOSED", "派工已经撤回或结束");
+  need(!task.withdrawn && !task.released && !task.completed, "ASSIGN_CLOSED", "派工已经撤回或结束");
   task.withdrawn = {reason: string(input.reason, "撤回原因"), mark};
   return task;
 }
@@ -144,7 +160,8 @@ export function workAt(roster: Roster, campaign: Campaign, packet: Packet, targe
   const row = present(packet.entries.find(item => item.target === target), "包内对象");
   const assignment = assignmentAt(roster, campaign, row.assignment);
   const shift = shiftAt(roster, assignment.shift, campaign);
-  need(!assignment.withdrawn && !assignment.completed, "ASSIGN_CLOSED", "原派工已撤回或结束");
+  need(!assignment.withdrawn && !assignment.released && !assignment.completed,
+    "ASSIGN_CLOSED", "原派工已撤回、释放或结束");
   need(observed >= Math.max(shift.start, packet.issued.when, assignment.assigned.when) && observed < shift.end,
     "OBSERVATION_TIME", "采集时间未落在领取后的有效班次");
   return assignment;

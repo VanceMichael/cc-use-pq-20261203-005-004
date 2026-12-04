@@ -6,10 +6,13 @@ import { digest } from "../core/values.js";
 import { BookStore } from "../store/book.js";
 import { serve } from "../http/server.js";
 import { verifyBook } from "./verify.js";
+import { exportRelease } from "../release/export.js";
+import { getCampaign } from "../frame/directory.js";
 import {
   actors, campaign, collected, demoCampaign, end, exceptional, firstForm, north,
   northShift, northTargets, origin, south, southShift, southTargets,
 } from "./example.js";
+
 
 interface ResponseValue {
   value?: unknown;
@@ -90,6 +93,31 @@ export async function acceptance() {
       id:"review-s",submission:outside.id,hash:outside.hash,result:"accept",reason:"已核对独立凭证",
       evidence:digest("范围审核凭证"),
     });
+    // A late-discovered duplicate in the north district: the same operator was
+    // listed once by gate and once by trading site. A merge with field evidence
+    // keeps one counted object and the reviewer picks the retained registration.
+    const second=await post<{id:string;hash:string}>("merge.open",desk,{
+      id:"m-north",targets:["house","unit"],evidence:[digest("并案现场证据")],note:"院门与场地指向同一经营户",
+    });
+    const disputed=await post<ResponseValue>("merge.decide",reviewer,{
+      id:"merge-choice-missing",merge:second.id,hash:second.hash,result:"accept",
+      reason:"两份回答都有效",
+    },409);
+    assert.equal(disputed.code,"MERGE_CHOICE");
+    const merged=await post<{retained:string;absorbed:string[];decision:{submission:string};
+      released:string[];needsVisit:string[]}>("merge.decide",reviewer,{
+      id:"merge-north",merge:second.id,hash:second.hash,result:"accept",
+      retained:"house",submission:"unit-r",answers:{areaSqm:700},reason:"按本次证据保留院门登记",
+    });
+    assert.deepEqual(merged.absorbed,["unit"]);
+    // Both prior visits were already reviewed; the merge releases what is left open.
+    assert.deepEqual(merged.released,[]);
+    assert.deepEqual(merged.needsVisit,[]);
+    assert.equal(merged.decision.submission,"unit-r");
+    const trace=await fetch(root+"/campaigns/pilot/merge/m-north",{headers:headers(desk)});
+    const traced=await trace.json() as {members:{target:{id:string}}[]};
+    assert.equal(trace.status,200);
+    assert.deepEqual(traced.members.map(x=>x.target.id),["house","unit"]);
     clock=end;
     await post("district.close",desk,{id:"north-close",district:north});
     const beforeSouth=await post<ResponseValue>("release.publish",publisher,{id:"first",label:"首期"},404);
@@ -97,15 +125,26 @@ export async function acceptance() {
     await post("district.close",desk,{id:"south-close",district:south});
     await post("release.publish",publisher,{id:"first",label:"首期"});
     const released=await fetch(root+"/campaigns/pilot/release/first",{headers:headers(publisher)});
-    const published=await released.json() as {result:{totals:{count:number;outsideScope:number;sums:{areaSqm:number}}}};
+    const published=await released.json() as {result:{totals:{count:number;outsideScope:number;
+      sums:{areaSqm:number}};merged:{groups:number;absorbed:number}}};
     assert.equal(released.status,200);
-    assert.equal(published.result.totals.count,3);
+    assert.equal(published.result.totals.count,2);
     assert.equal(published.result.totals.outsideScope,1);
-    assert.equal(published.result.totals.sums.areaSqm,1600);
+    assert.equal(published.result.totals.sums.areaSqm,700);
+    assert.deepEqual(published.result.merged,{groups:1,absorbed:1});
     const verified=await fetch(root+"/campaigns/pilot/release/first/verify",{headers:headers(reviewer)});
     assert.equal((await verified.json() as {result:{verified:boolean}}).result.verified,true);
-    assert.deepEqual(verifyBook(store.read().state),[]);
-    return {总对象:3,采集失败无部分入库:true,重试回执一致:true,范围外须独立复核:true,合计平方米:1600,发布可复核:true};
+    const state=store.read().state;
+    // Original numbers and both source vouchers stay inspectable after sealing.
+    assert.ok(state.directory.campaigns.pilot!.targets.unit);
+    assert.deepEqual(state.intakes["import-n"]?.targets,["house","unit"]);
+    const exported=exportRelease(state.publications,getCampaign(state.directory,campaign),"first",publisher);
+    const northRow=exported.csv.split("\r\n").find(x=>x.startsWith("district,north,"));
+    // The reviewer kept areaSqm 700 for the household; unset metrics stay blank.
+    assert.equal(northRow,"district,north,1,1,0,0,0,700,1,,,,");
+    assert.deepEqual(verifyBook(state),[]);
+    return {总对象:3,并案后对象:2,采集失败无部分入库:true,重试回执一致:true,范围外须独立复核:true,
+      合计平方米:700,并案减少可复核:true,发布可复核:true};
   } finally {
     await new Promise<void>(resolve=>listener.close(()=>resolve()));
     store.close();

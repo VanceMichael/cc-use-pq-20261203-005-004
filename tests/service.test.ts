@@ -114,9 +114,11 @@ test("HTTP 写入错误、区域读取和日志游标走真实服务",async t=>{
 test("HTTP 验收包含上传回滚、范围审核、重新发布拒绝前置及来源核验",async()=>{
   const result=await acceptance();
   assert.equal(result.总对象,3);
+  assert.equal(result.并案后对象,2);
   assert.equal(result.采集失败无部分入库,true);
   assert.equal(result.重试回执一致,true);
   assert.equal(result.范围外须独立复核,true);
-  assert.equal(result.合计平方米,1600);
+  assert.equal(result.合计平方米,700);
+  assert.equal(result.并案减少可复核,true);
   assert.equal(result.发布可复核,true);
 });

@@ -6,6 +6,7 @@ import { effectiveForm, formAt, validateAnswers } from "../forms/schema.js";
 import type { Answers, Forms } from "../forms/schema.js";
 import { packetFor, workAt } from "./roster.js";
 import type { Assignment, Roster } from "./roster.js";
+import type { Merges } from "./merges.js";
 
 export type Outcome = "collected" | "absent" | "refused" | "outside-scope";
 export type ReturnStatus = "pending" | "accepted" | "returned" | "withdrawn";
@@ -53,6 +54,12 @@ export function targetReturns(records: Returns, campaign: string, target: string
     .sort((a,b) => a.received.when - b.received.when || a.id.localeCompare(b.id));
 }
 
+function absorbedBy(book: Merges, campaign: string, target: string): string | undefined {
+  const merge = Object.values(book.items).find(item => item.campaign === campaign &&
+    item.status === "approved" && item.absorbed?.includes(target));
+  return merge?.retained;
+}
+
 function transition(records: Returns, campaign: Campaign, assignment: Assignment, raw: unknown): string | undefined {
   const existing = targetReturns(records, campaign.id, assignment.target);
   need(!existing.some(entry => entry.status === "pending" || entry.status === "accepted"),
@@ -70,7 +77,7 @@ function transition(records: Returns, campaign: Campaign, assignment: Assignment
 }
 
 export function ingest(
-  records: Returns, roster: Roster, forms: Forms, campaign: Campaign,
+  records: Returns, roster: Roster, forms: Forms, campaign: Campaign, merges: Merges,
   raw: unknown, actor: Actor, mark: Mark,
 ): Delivery {
   const body = object(raw, "上传包");
@@ -85,6 +92,8 @@ export function ingest(
   for (const row of incoming) {
     const resultId = code(row.id, "回执编号");
     const target = targetAt(campaign, row.target);
+    const into = absorbedBy(merges, campaign.id, target.id);
+    need(into === undefined, "MERGE_ABSORBED", "该号码已并入 " + (into ?? "") + "，旧包回执不再入库");
     need(!records.entries[resultId], "RETURN_EXISTS", "回执编号已使用");
     const observed = time(row.observed, "采集时间");
     need(observed <= mark.when, "FUTURE_OBSERVATION", "采集时刻晚于收件时刻");
